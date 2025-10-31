@@ -20,19 +20,29 @@
 (api.macros/defendpoint :post "/:product-type"
   "Purchase an add-on."
   [{:keys [product-type]} :- [:map
-                              [:product-type [:enum "metabase-ai"]]]
+                              [:product-type [:enum "metabase-ai" "metabase-ai-tiered"]]]
    _query-params
-   {:keys [terms_of_service]} :- [:map
-                                  [:terms_of_service :boolean]]]
+   {:keys [terms_of_service quantity]} :- [:map
+                                           [:quantity {:optional true} [:maybe :int]]
+                                           [:terms_of_service :boolean]]]
   (api/check-superuser)
   (cond
     (not terms_of_service)
     {:status 400 :body {:errors {:terms_of_service "Need to accept terms of service."}}}
 
+    (and (= "metabase-ai-tiered" product-type)
+         (not quantity))
+    {:status 400 :body {:errors {:quantity "Purchase of add-on requires quantity."}}}
+
     (not (premium-features/is-hosted?))
     {:status 400 :body "Can only purchase add-ons for Metabase Cloud instances."}
 
-    (not (premium-features/offer-metabase-ai?))
+    (and (= "metabase-ai" product-type)
+         (not (premium-features/offer-metabase-ai?)))
+    {:status 400 :body "Can only purchase add-ons for eligible subscriptions."}
+
+    (and (= "metabase-ai-tiered" product-type)
+         (not (premium-features/offer-metabase-ai-tiered?)))
     {:status 400 :body "Can only purchase add-ons for eligible subscriptions."}
 
     (not (contains? (set (map :email (:store-users (premium-features/token-status))))
@@ -41,7 +51,8 @@
 
     :else
     (try
-      (let [add-on {:product-type product-type}]
+      (let [add-on (cond-> {:product-type product-type}
+                     quantity (assoc :prepaid-units quantity))]
         (events/publish-event! :event/cloud-add-on-purchase {:details {:add-on add-on}, :user-id api/*current-user-id*})
         (hm.client/call :change-add-ons :upsert-add-ons [add-on]))
       (premium-features/clear-cache!)
